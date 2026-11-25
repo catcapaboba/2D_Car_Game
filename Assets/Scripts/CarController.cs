@@ -10,7 +10,7 @@ public class CarController : MonoBehaviour
     [SerializeField] WheelJoint2D frontWheel;
     JointMotor2D motor;
 
-    // VARIABLES
+
         bool moveForward = false;
         bool moveBackward = false;
         float speed = 0f;
@@ -25,11 +25,11 @@ public class CarController : MonoBehaviour
     }
 
     void Update() {
-        if(Input.GetKey(KeyCode.UpArrow)){
+        if(Input.GetKey(KeyCode.RightArrow)){
             moveBackward = false;
             moveForward = true;
         }
-        else if(Input.GetKey(KeyCode.DownArrow)){
+        else if(Input.GetKey(KeyCode.LeftArrow)){
             moveBackward = true;
             moveForward = false;
         }
@@ -115,10 +115,9 @@ public class CarController : MonoBehaviour
         } 
     }
 
-    void GameOver(){
-        SceneManager.LoadScene(0);
-    }
-
+   void GameOver(){
+       SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+   }
     void OnTriggerEnter2D(Collider2D collider) {
         if(collider.gameObject.CompareTag("deadZone")){
             GameOver();
