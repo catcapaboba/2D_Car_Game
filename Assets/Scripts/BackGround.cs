@@ -13,12 +13,14 @@ public class BackGround : MonoBehaviour
 
     private void Start()
     {
+        if (Camera.main == null) return;
         cam = Camera.main.transform;
         lastCamPos = cam.position;
     }
 
     private void LateUpdate()
     {
+        if (cam == null) return;
         Vector3 delta = cam.position - lastCamPos;
         transform.position += new Vector3(delta.x * followX, delta.y * followY, 0f);
         lastCamPos = cam.position;

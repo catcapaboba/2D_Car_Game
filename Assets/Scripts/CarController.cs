@@ -1,126 +1,374 @@
-using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
-
+/// <summary>
+/// Controls 2D vehicle driving, air balance, roof-crash detection, fuel usage, and upgrade application.
+/// </summary>
 public class CarController : MonoBehaviour
 {
-    [SerializeField] WheelJoint2D backWheel;
-    [SerializeField] WheelJoint2D frontWheel;
-    JointMotor2D motor;
+    [Header("Wheels")]
+    [SerializeField] private WheelJoint2D backWheel;
+    [SerializeField] private WheelJoint2D frontWheel;
 
+    [Header("Detection")]
+    [SerializeField] private LayerMask groundLayer;
+    [SerializeField] private float roofCheckDistance = 0.7f;
+    [SerializeField] private float flipGraceDelay = 0.55f;
 
-        bool moveForward = false;
-        bool moveBackward = false;
-        float speed = 0f;
-        bool isGrounded = true;
-        Rigidbody2D rb2d;
+    [Header("Fuel Stop")]
+    [SerializeField] private float outOfFuelSpeedThreshold = 0.6f;
+    [SerializeField] private float outOfFuelGraceDelay = 1.4f;
 
+    private JointMotor2D motor;
+    private Rigidbody2D rb2d;
+    private FuelSystem fuelSystem;
+    private Collider2D frontWheelCollider;
+    private Collider2D backWheelCollider;
+    private readonly HashSet<Collider2D> ownColliders = new HashSet<Collider2D>();
+    private readonly RaycastHit2D[] raycastHits = new RaycastHit2D[8];
+    private ContactFilter2D groundContactFilter;
 
-    void Start()
+    private PhysicsMaterial2D runtimeWheelMaterial;
+    private float baseWheelFriction = 0.4f;
+
+    private float maxMotorSpeed = 950f;
+    private float accelerationRate = 1400f;
+    private float airTorque = 10f;
+    private float currentMotorSpeed;
+
+    private bool isGrounded = true;
+    private bool moveForward;
+    private bool moveBackward;
+    private bool uiGasPressed;
+    private bool uiBrakePressed;
+    private bool isGameOver;
+
+    private float flippedTimer;
+    private float outOfFuelTimer;
+
+    private void Awake()
     {
         rb2d = GetComponent<Rigidbody2D>();
-        motor.maxMotorTorque = 10000;
+        fuelSystem = GetComponent<FuelSystem>();
+
+        foreach (Collider2D col in GetComponentsInChildren<Collider2D>(true))
+        {
+            ownColliders.Add(col);
+        }
+
+        if (frontWheel != null)
+        {
+            frontWheelCollider = frontWheel.GetComponent<Collider2D>();
+        }
+        if (backWheel != null)
+        {
+            backWheelCollider = backWheel.GetComponent<Collider2D>();
+        }
+
+        SetupWheelRuntimeMaterial();
+        ConfigureGroundFilter();
     }
 
-    void Update() {
-        if(Input.GetKey(KeyCode.RightArrow)){
-            moveBackward = false;
-            moveForward = true;
-        }
-        else if(Input.GetKey(KeyCode.LeftArrow)){
-            moveBackward = true;
-            moveForward = false;
-        }
-        else{
-            moveBackward = false;
-            moveForward = false;
-        }
-
-        if(frontWheel.GetComponent<Collider2D>().IsTouchingLayers() 
-            || backWheel.GetComponent<Collider2D>().IsTouchingLayers()){
-            isGrounded = true;
-        }
-        else{
-            isGrounded = false;
-        }
-    }
-
-    void FixedUpdate()
+    private void OnEnable()
     {
-        CheckGameOver();
-        MoveOnGroud();
+        UpgradeManager.OnProgressChanged += ApplyUpgradeStats;
+    }
 
-        if(!isGrounded){
+    private void OnDisable()
+    {
+        UpgradeManager.OnProgressChanged -= ApplyUpgradeStats;
+    }
+
+    private void Start()
+    {
+        ApplyUpgradeStats();
+    }
+
+    private void Update()
+    {
+        if (isGameOver || (RaceGameManager.Instance != null && RaceGameManager.Instance.IsRaceEnded))
+        {
+            moveForward = false;
+            moveBackward = false;
+            return;
+        }
+
+        bool gasInput = Input.GetKey(KeyCode.RightArrow) || Input.GetKey(KeyCode.D) || uiGasPressed;
+        bool brakeInput = Input.GetKey(KeyCode.LeftArrow) || Input.GetKey(KeyCode.A) || uiBrakePressed;
+
+        if (gasInput && !brakeInput)
+        {
+            moveForward = true;
+            moveBackward = false;
+        }
+        else if (brakeInput && !gasInput)
+        {
+            moveForward = false;
+            moveBackward = true;
+        }
+        else
+        {
+            moveForward = false;
+            moveBackward = false;
+        }
+
+        isGrounded = CheckWheelsGrounded();
+    }
+
+    private void FixedUpdate()
+    {
+        if (isGameOver || (RaceGameManager.Instance != null && RaceGameManager.Instance.IsRaceEnded))
+        {
+            DisableMotors();
+            return;
+        }
+
+        CheckRoofCrash();
+
+        bool hasFuel = fuelSystem == null || !fuelSystem.IsOutOfFuel;
+        bool isThrottling = hasFuel && (moveForward || moveBackward);
+
+        if (fuelSystem != null)
+        {
+            fuelSystem.ConsumeStep(isThrottling, Time.fixedDeltaTime);
+            hasFuel = !fuelSystem.IsOutOfFuel;
+        }
+
+        if (!hasFuel)
+        {
+            DisableMotors();
+            CheckOutOfFuelStop();
+            return;
+        }
+
+        outOfFuelTimer = 0f;
+
+        if (isGrounded)
+        {
+            MoveOnGround();
+        }
+        else
+        {
             MoveInAir();
         }
     }
 
-    void MoveOnGroud(){
-        if(moveForward){
-            if(frontWheel.attachedRigidbody.angularVelocity > -2000){
-                speed += 40;
-                motor.motorSpeed = speed;
-            }
+    public void SetGasInput(bool pressed) => uiGasPressed = pressed;
 
-            motor.motorSpeed = 1000;
-            frontWheel.motor = motor;
-            backWheel.motor = motor;
-            backWheel.useMotor = true;
-            frontWheel.useMotor = true;
-        }
-        else if(moveBackward){
-            if(frontWheel.attachedRigidbody.angularVelocity < 2000){
-                speed -= 40;
-                motor.motorSpeed = speed;
-            }
+    public void SetBrakeInput(bool pressed) => uiBrakePressed = pressed;
 
-            motor.motorSpeed = -1000;
-            frontWheel.motor = motor;
-            backWheel.motor = motor;
-            backWheel.useMotor = true;
-            frontWheel.useMotor = true;
-        }
-        else{
-            speed = -frontWheel.attachedRigidbody.angularVelocity;
-            backWheel.useMotor = false;
-            frontWheel.useMotor = false;
+    public void ApplyUpgradeStats()
+    {
+        maxMotorSpeed = UpgradeManager.GetMaxMotorSpeed();
+        accelerationRate = UpgradeManager.GetAccelerationRate();
+        motor.maxMotorTorque = UpgradeManager.GetMaxMotorTorque();
+        airTorque = UpgradeManager.GetAirControlTorque();
+
+        ApplySuspensionToWheel(frontWheel);
+        ApplySuspensionToWheel(backWheel);
+
+        if (runtimeWheelMaterial != null)
+        {
+            runtimeWheelMaterial.friction = baseWheelFriction * UpgradeManager.GetWheelFrictionMultiplier();
         }
     }
 
-    void MoveInAir(){
-        backWheel.useMotor = false;
-        frontWheel.useMotor = false;
+    private void ApplySuspensionToWheel(WheelJoint2D wheel)
+    {
+        if (wheel == null) return;
+        JointSuspension2D suspension = wheel.suspension;
+        suspension.frequency = UpgradeManager.GetSuspensionFrequency();
+        suspension.dampingRatio = UpgradeManager.GetSuspensionDamping();
+        wheel.suspension = suspension;
+    }
 
-        if(moveForward){
-            if(rb2d.angularVelocity < 200){
-                rb2d.AddTorque(10f);
-            }
+    private void SetupWheelRuntimeMaterial()
+    {
+        Collider2D referenceWheel = frontWheelCollider != null ? frontWheelCollider : backWheelCollider;
+        if (referenceWheel == null) return;
+
+        if (referenceWheel.sharedMaterial != null)
+        {
+            baseWheelFriction = referenceWheel.sharedMaterial.friction;
+            runtimeWheelMaterial = new PhysicsMaterial2D(referenceWheel.sharedMaterial.name + "_Runtime")
+            {
+                friction = baseWheelFriction,
+                bounciness = referenceWheel.sharedMaterial.bounciness
+            };
         }
-        else if(moveBackward){
-            if(rb2d.angularVelocity > -200){
-                rb2d.AddTorque(-10f);
-            }    
+        else
+        {
+            baseWheelFriction = 0.6f;
+            runtimeWheelMaterial = new PhysicsMaterial2D("Wheel_Runtime")
+            {
+                friction = baseWheelFriction,
+                bounciness = 0.1f
+            };
+        }
+
+        if (frontWheelCollider != null) frontWheelCollider.sharedMaterial = runtimeWheelMaterial;
+        if (backWheelCollider != null) backWheelCollider.sharedMaterial = runtimeWheelMaterial;
+    }
+
+    private void ConfigureGroundFilter()
+    {
+        groundContactFilter.useTriggers = false;
+        if (groundLayer.value != 0)
+        {
+            groundContactFilter.useLayerMask = true;
+            groundContactFilter.layerMask = groundLayer;
+        }
+        else
+        {
+            groundContactFilter.useLayerMask = false;
         }
     }
 
-    void CheckGameOver(){
+    private bool CheckWheelsGrounded()
+    {
+        if (groundLayer.value != 0)
+        {
+            bool frontHit = frontWheelCollider != null && frontWheelCollider.IsTouchingLayers(groundLayer);
+            bool backHit = backWheelCollider != null && backWheelCollider.IsTouchingLayers(groundLayer);
+            return frontHit || backHit;
+        }
+
+        return IsWheelTouchingNonOwnCollider(frontWheelCollider)
+            || IsWheelTouchingNonOwnCollider(backWheelCollider);
+    }
+
+    private bool IsWheelTouchingNonOwnCollider(Collider2D wheelCollider)
+    {
+        if (wheelCollider == null) return false;
+        Collider2D[] contacts = new Collider2D[8];
+        int count = wheelCollider.OverlapCollider(groundContactFilter, contacts);
+        for (int i = 0; i < count; i++)
+        {
+            if (contacts[i] != null && !ownColliders.Contains(contacts[i]))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void MoveOnGround()
+    {
+        if (frontWheel == null || backWheel == null) return;
+
+        if (moveForward)
+        {
+            currentMotorSpeed = Mathf.MoveTowards(currentMotorSpeed, maxMotorSpeed, accelerationRate * Time.fixedDeltaTime);
+            ApplyMotors(currentMotorSpeed);
+        }
+        else if (moveBackward)
+        {
+            currentMotorSpeed = Mathf.MoveTowards(currentMotorSpeed, -maxMotorSpeed, accelerationRate * Time.fixedDeltaTime);
+            ApplyMotors(currentMotorSpeed);
+        }
+        else
+        {
+            if (frontWheel.attachedRigidbody != null)
+            {
+                currentMotorSpeed = Mathf.Clamp(-frontWheel.attachedRigidbody.angularVelocity, -maxMotorSpeed, maxMotorSpeed);
+            }
+            DisableMotors();
+        }
+    }
+
+    private void ApplyMotors(float targetSpeed)
+    {
+        motor.motorSpeed = targetSpeed;
+        frontWheel.motor = motor;
+        backWheel.motor = motor;
+        frontWheel.useMotor = true;
+        backWheel.useMotor = true;
+    }
+
+    private void DisableMotors()
+    {
+        if (frontWheel != null) frontWheel.useMotor = false;
+        if (backWheel != null) backWheel.useMotor = false;
+    }
+
+    private void MoveInAir()
+    {
+        DisableMotors();
+        if (rb2d == null) return;
+
+        if (moveForward && rb2d.angularVelocity < 200f)
+        {
+            rb2d.AddTorque(airTorque);
+        }
+        else if (moveBackward && rb2d.angularVelocity > -200f)
+        {
+            rb2d.AddTorque(-airTorque);
+        }
+    }
+
+    private void CheckRoofCrash()
+    {
         Vector2 rayDir = transform.up;
-        RaycastHit2D[] hit = Physics2D.RaycastAll(transform.position, rayDir, 0.7f);
-        Debug.DrawRay(transform.position, rayDir * 0.7f, Color.red);
+        int hitCount = Physics2D.Raycast(transform.position, rayDir, groundContactFilter, raycastHits, roofCheckDistance);
+        Debug.DrawRay(transform.position, rayDir * roofCheckDistance, Color.red);
 
-        if(hit.Length > 1){
-            GameOver();
-        } 
+        bool hitGroundAboveRoof = false;
+        for (int i = 0; i < hitCount; i++)
+        {
+            Collider2D hitCollider = raycastHits[i].collider;
+            if (hitCollider != null && !ownColliders.Contains(hitCollider))
+            {
+                hitGroundAboveRoof = true;
+                break;
+            }
+        }
+
+        if (hitGroundAboveRoof && Vector2.Dot(transform.up, Vector2.up) < 0.35f)
+        {
+            flippedTimer += Time.fixedDeltaTime;
+            if (flippedTimer >= flipGraceDelay)
+            {
+                TriggerCrashGameOver("Машина перевернулась!");
+            }
+        }
+        else
+        {
+            flippedTimer = 0f;
+        }
     }
 
-   void GameOver(){
-       SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
-   }
-    void OnTriggerEnter2D(Collider2D collider) {
-        if(collider.gameObject.CompareTag("deadZone")){
-            GameOver();
-        }    
+    private void CheckOutOfFuelStop()
+    {
+        if (rb2d == null) return;
+
+        if (rb2d.velocity.magnitude <= outOfFuelSpeedThreshold)
+        {
+            outOfFuelTimer += Time.fixedDeltaTime;
+            if (outOfFuelTimer >= outOfFuelGraceDelay)
+            {
+                TriggerCrashGameOver("Закінчилось паливо!");
+            }
+        }
+        else
+        {
+            outOfFuelTimer = 0f;
+        }
+    }
+
+    private void TriggerCrashGameOver(string reason)
+    {
+        if (isGameOver) return;
+        isGameOver = true;
+
+        if (RaceGameManager.Instance != null)
+        {
+            RaceGameManager.Instance.TriggerGameOver(reason);
+        }
+        else
+        {
+            Time.timeScale = 1f;
+            SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+        }
     }
 }
