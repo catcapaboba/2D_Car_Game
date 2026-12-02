@@ -32,6 +32,12 @@ public class PickupItem : MonoBehaviour
         {
             col.isTrigger = true;
         }
+
+        SpriteRenderer sr = GetComponent<SpriteRenderer>();
+        if (sr != null && sr.sortingOrder < 4)
+        {
+            sr.sortingOrder = 4;
+        }
     }
 
     private void Update()
@@ -77,6 +83,13 @@ public class PickupItem : MonoBehaviour
         if (collectSound != null)
         {
             AudioSource.PlayClipAtPoint(collectSound, transform.position);
+        }
+        else if (RaceAudioManager.Instance != null)
+        {
+            if (pickupType == PickupType.Coin)
+                RaceAudioManager.Instance.PlayCoin();
+            else
+                RaceAudioManager.Instance.PlayFuel();
         }
 
         Destroy(gameObject);

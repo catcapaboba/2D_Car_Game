@@ -46,6 +46,11 @@ public class CarController : MonoBehaviour
 
     private float flippedTimer;
     private float outOfFuelTimer;
+    private ParticleSystem dustParticles;
+
+    public float CurrentSpeedKmh => rb2d != null ? rb2d.velocity.magnitude * 3.6f : 0f;
+    public bool IsThrottling { get; private set; }
+    public bool IsGrounded => isGrounded;
 
     private void Awake()
     {
@@ -66,8 +71,10 @@ public class CarController : MonoBehaviour
             backWheelCollider = backWheel.GetComponent<Collider2D>();
         }
 
+        EnsureSortingOrders();
         SetupWheelRuntimeMaterial();
         ConfigureGroundFilter();
+        SetupDustParticles();
     }
 
     private void OnEnable()
@@ -120,6 +127,8 @@ public class CarController : MonoBehaviour
     {
         if (isGameOver || (RaceGameManager.Instance != null && RaceGameManager.Instance.IsRaceEnded))
         {
+            IsThrottling = false;
+            UpdateDustEmission(false);
             DisableMotors();
             return;
         }
@@ -128,6 +137,7 @@ public class CarController : MonoBehaviour
 
         bool hasFuel = fuelSystem == null || !fuelSystem.IsOutOfFuel;
         bool isThrottling = hasFuel && (moveForward || moveBackward);
+        IsThrottling = isThrottling;
 
         if (fuelSystem != null)
         {
@@ -137,6 +147,8 @@ public class CarController : MonoBehaviour
 
         if (!hasFuel)
         {
+            IsThrottling = false;
+            UpdateDustEmission(false);
             DisableMotors();
             CheckOutOfFuelStop();
             return;
@@ -152,6 +164,8 @@ public class CarController : MonoBehaviour
         {
             MoveInAir();
         }
+
+        UpdateDustEmission(isGrounded && isThrottling);
     }
 
     public void SetGasInput(bool pressed) => uiGasPressed = pressed;
@@ -360,6 +374,9 @@ public class CarController : MonoBehaviour
     {
         if (isGameOver) return;
         isGameOver = true;
+        IsThrottling = false;
+        UpdateDustEmission(false);
+        RaceAudioManager.Instance?.PlayCrash();
 
         if (RaceGameManager.Instance != null)
         {
@@ -369,6 +386,84 @@ public class CarController : MonoBehaviour
         {
             Time.timeScale = 1f;
             SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
+        }
+    }
+
+    private void EnsureSortingOrders()
+    {
+        SpriteRenderer bodyRenderer = GetComponent<SpriteRenderer>();
+        if (bodyRenderer != null && bodyRenderer.sortingOrder < 2)
+        {
+            bodyRenderer.sortingOrder = 2;
+        }
+
+        if (frontWheel != null)
+        {
+            SpriteRenderer wheelSr = frontWheel.GetComponent<SpriteRenderer>();
+            if (wheelSr != null && wheelSr.sortingOrder < 3) wheelSr.sortingOrder = 3;
+        }
+
+        if (backWheel != null)
+        {
+            SpriteRenderer wheelSr = backWheel.GetComponent<SpriteRenderer>();
+            if (wheelSr != null && wheelSr.sortingOrder < 3) wheelSr.sortingOrder = 3;
+        }
+    }
+
+    private void SetupDustParticles()
+    {
+        Transform anchor = backWheel != null ? backWheel.transform : transform;
+        GameObject dustGo = new GameObject("WheelDustParticles");
+        dustGo.transform.SetParent(anchor, false);
+        dustGo.transform.localPosition = new Vector3(-0.15f, -0.22f, 0f);
+
+        dustParticles = dustGo.AddComponent<ParticleSystem>();
+        var main = dustParticles.main;
+        main.loop = true;
+        main.playOnAwake = false;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(0.25f, 0.45f);
+        main.startSpeed = new ParticleSystem.MinMaxCurve(0.6f, 1.8f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.14f, 0.28f);
+        main.startColor = new Color(0.86f, 0.78f, 0.62f, 0.55f);
+        main.gravityModifier = -0.1f;
+
+        var emission = dustParticles.emission;
+        emission.rateOverTime = 24f;
+        emission.enabled = false;
+
+        var shape = dustParticles.shape;
+        shape.shapeType = ParticleSystemShapeType.Circle;
+        shape.radius = 0.12f;
+
+        var colorOverLifetime = dustParticles.colorOverLifetime;
+        colorOverLifetime.enabled = true;
+        Gradient grad = new Gradient();
+        grad.SetKeys(
+            new[] { new GradientColorKey(new Color(0.9f, 0.82f, 0.65f), 0f), new GradientColorKey(new Color(0.95f, 0.9f, 0.8f), 1f) },
+            new[] { new GradientAlphaKey(0.55f, 0f), new GradientAlphaKey(0f, 1f) });
+        colorOverLifetime.color = grad;
+
+        ParticleSystemRenderer renderer = dustGo.GetComponent<ParticleSystemRenderer>();
+        if (renderer != null)
+        {
+            Shader spriteShader = Shader.Find("Sprites/Default");
+            if (spriteShader != null)
+            {
+                renderer.sharedMaterial = new Material(spriteShader);
+            }
+            renderer.sortingOrder = 1;
+        }
+    }
+
+    private void UpdateDustEmission(bool active)
+    {
+        if (dustParticles == null) return;
+        var emission = dustParticles.emission;
+        emission.enabled = active;
+        if (active && !dustParticles.isPlaying)
+        {
+            dustParticles.Play();
         }
     }
 }

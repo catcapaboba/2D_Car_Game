@@ -51,6 +51,8 @@ public static class UpgradeManager
         public int fuelTankLevel = 1;
         public int suspensionLevel = 1;
         public int tiresLevel = 1;
+        public float[] bestTimes = new float[8];
+        public bool[] completedLevels = new bool[8];
     }
 
     private static readonly Dictionary<UpgradeType, UpgradeMetadata> Catalog =
@@ -163,8 +165,53 @@ public static class UpgradeManager
         Data.coins -= cost;
         SetLevel(type, GetLevel(type) + 1);
         Save();
+        RaceAudioManager.Instance?.PlayUpgrade();
         OnProgressChanged?.Invoke();
         return true;
+    }
+
+    public static bool IsLevelCompleted(int buildIndex)
+    {
+        if (buildIndex < 0) return false;
+        EnsureLevelArrays(buildIndex);
+        return Data.completedLevels[buildIndex];
+    }
+
+    public static float GetBestTime(int buildIndex)
+    {
+        if (buildIndex < 0) return 0f;
+        EnsureLevelArrays(buildIndex);
+        return Data.bestTimes[buildIndex];
+    }
+
+    public static bool RecordLevelComplete(int buildIndex, float runTimeSeconds)
+    {
+        if (buildIndex < 0) return false;
+        EnsureLevelArrays(buildIndex);
+
+        Data.completedLevels[buildIndex] = true;
+        bool isNewRecord = Data.bestTimes[buildIndex] <= 0.001f || runTimeSeconds < Data.bestTimes[buildIndex];
+        if (isNewRecord && runTimeSeconds > 0f)
+        {
+            Data.bestTimes[buildIndex] = runTimeSeconds;
+        }
+
+        Save();
+        OnProgressChanged?.Invoke();
+        return isNewRecord;
+    }
+
+    private static void EnsureLevelArrays(int buildIndex)
+    {
+        int needed = Mathf.Max(8, buildIndex + 1);
+        if (Data.bestTimes == null || Data.bestTimes.Length < needed)
+        {
+            Array.Resize(ref Data.bestTimes, needed);
+        }
+        if (Data.completedLevels == null || Data.completedLevels.Length < needed)
+        {
+            Array.Resize(ref Data.completedLevels, needed);
+        }
     }
 
     public static void ResetProgress()
